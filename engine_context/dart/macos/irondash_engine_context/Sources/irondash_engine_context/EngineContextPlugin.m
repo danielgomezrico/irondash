@@ -1,19 +1,15 @@
-#import "EngineContextPlugin.h"
+#import "include/irondash_engine_context/EngineContextPlugin.h"
 
 #import <objc/message.h>
 
-// Flutter API doesn't provide an official way to get a view from registrar.
-// This will likely break in future when multiple views per engine are
-// supported. But that will be a major breaking change anyway.
-@interface _FlutterPluginRegistrar : NSObject
-@property(readwrite, nonatomic) FlutterEngine *flutterEngine;
-@end
-
 @interface _IrondashEngineContext : NSObject {
 @public
-  __weak FlutterEngine *engine;
+  __weak NSView *flutterView;
+@public
+  __weak id<FlutterBinaryMessenger> binaryMessenger;
+@public
+  __weak id<FlutterTextureRegistry> textureRegistry;
 }
-
 @end
 
 @implementation _IrondashEngineContext
@@ -56,19 +52,28 @@ static char associatedObjectKey;
       [[IrondashEngineContextPlugin alloc] init];
   instance->engineHandle = engineHandle;
 
-  _IrondashEngineContext *context = [_IrondashEngineContext new];
-  context->engine = ((_FlutterPluginRegistrar *)registrar).flutterEngine;
-  // There is no unregister callback on macOS, which means we'll leak
-  // an _IrondashEngineContext instance for every engine. Fortunately the
-  // instance is tiny and only uses weak pointers to reference engine artifacts.
-  [registry setObject:context forKey:@(instance->engineHandle)];
-
   // There is no destroy notification on macOS, so track the lifecycle of
   // BinaryMessenger.
   _IrondashAssociatedObject *object =
       [[_IrondashAssociatedObject alloc] initWithEngineHandle:engineHandle];
-  objc_setAssociatedObject(context->engine, &associatedObjectKey, object,
+  objc_setAssociatedObject(registrar.messenger, &associatedObjectKey, object,
                            OBJC_ASSOCIATION_RETAIN);
+
+  // View is available only after registerWithRegistrar: completes. And we don't
+  // want to keep strong reference to the registrar in instance because it
+  // references engine and unfortunately instance itself will leak given current
+  // Flutter plugin architecture on macOS;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    _IrondashEngineContext *context = [_IrondashEngineContext new];
+    context->flutterView = registrar.view;
+    context->binaryMessenger = registrar.messenger;
+    context->textureRegistry = registrar.textures;
+    // There is no unregister callback on macOS, which means we'll leak
+    // an _IrondashEngineContext instance for every engine. Fortunately the
+    // instance is tiny and only uses weak pointers to reference engine
+    // artifacts.
+    [registry setObject:context forKey:@(instance->engineHandle)];
+  });
 
   FlutterMethodChannel *channel =
       [FlutterMethodChannel methodChannelWithName:@"dev.irondash.engine_context"
@@ -85,19 +90,19 @@ static char associatedObjectKey;
   }
 }
 
-+ (UIView *)getFlutterView:(int64_t)engineHandle {
++ (NSView *)getFlutterView:(int64_t)engineHandle {
   _IrondashEngineContext *context = [registry objectForKey:@(engineHandle)];
-  return context->engine.viewController.view;
+  return context->flutterView;
 }
 
 + (id<FlutterTextureRegistry>)getTextureRegistry:(int64_t)engineHandle {
   _IrondashEngineContext *context = [registry objectForKey:@(engineHandle)];
-  return context->engine;
+  return context->textureRegistry;
 }
 
 + (id<FlutterBinaryMessenger>)getBinaryMessenger:(int64_t)engineHandle {
   _IrondashEngineContext *context = [registry objectForKey:@(engineHandle)];
-  return context->engine.binaryMessenger;
+  return context->binaryMessenger;
 }
 
 + (void)registerEngineDestroyedCallback:(EngineDestroyedCallback)callback {
