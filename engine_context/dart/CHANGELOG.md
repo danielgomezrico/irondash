@@ -1,3 +1,7 @@
+## Unreleased
+
+- Add Swift Package Manager support for iOS and macOS
+
 ## 0.5.5
 
 - Update cargokit
